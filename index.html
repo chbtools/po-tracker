@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1b2838">
+  <meta name="description" content="Purchase order tracker. Data stays in this browser.">
+  <title>PO Tracker</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231b2838'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <h1>PO Tracker</h1>
+      <p>Purchase orders saved in this browser</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="toolbar">
+      <label class="field search">Search
+        <input id="search" type="search" placeholder="PO number, vendor, notes" autocomplete="off">
+      </label>
+      <label class="field">Status
+        <select id="status-filter"></select>
+      </label>
+      <label class="field">Vendor
+        <select id="vendor-filter"></select>
+      </label>
+    </div>
+
+    <div class="actions-bar">
+      <p id="count" aria-live="polite"></p>
+      <div class="buttons">
+        <button type="button" id="new-po" class="btn primary">New PO</button>
+        <button type="button" id="export-csv" class="btn">Export CSV</button>
+        <button type="button" id="export-json" class="btn">Export JSON</button>
+        <label class="btn" for="import-file">Import JSON</label>
+        <input id="import-file" type="file" accept="application/json,.json">
+      </div>
+    </div>
+    <p id="message" role="status"></p>
+
+    <h2>Purchase orders</h2>
+    <div class="panel">
+      <table id="po-table">
+        <caption>Click a column header to sort.</caption>
+        <thead>
+          <tr>
+            <th scope="col" aria-sort="none"><button type="button" data-sort="poNumber" data-label="PO number">PO number</button></th>
+            <th scope="col" aria-sort="none"><button type="button" data-sort="vendor" data-label="Vendor">Vendor</button></th>
+            <th scope="col" aria-sort="descending"><button type="button" data-sort="date" data-label="Date">Date</button></th>
+            <th scope="col" aria-sort="none"><button type="button" data-sort="amount" data-label="Amount (USD)">Amount (USD)</button></th>
+            <th scope="col" aria-sort="none"><button type="button" data-sort="status" data-label="Status">Status</button></th>
+            <th scope="col" aria-sort="none"><button type="button" data-sort="notes" data-label="Notes">Notes</button></th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="po-rows"></tbody>
+      </table>
+      <p id="empty" class="empty" hidden></p>
+    </div>
+    <p class="footnote">Nothing is uploaded. Export JSON to move these POs to another device.</p>
+  </main>
+
+  <dialog id="po-dialog" aria-labelledby="dialog-title">
+    <form id="po-form" autocomplete="off">
+      <div class="dialog-header">
+        <h2 id="dialog-title">New purchase order</h2>
+      </div>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label class="field">PO number
+            <input id="po-number" type="text" required maxlength="64" spellcheck="false" autocomplete="off">
+            <span class="hint" id="po-number-hint"></span>
+          </label>
+          <label class="field">Plant code
+            <select id="po-plant" required></select>
+          </label>
+          <label class="field">Date
+            <input id="po-date" type="date" required>
+          </label>
+          <label class="field">Vendor
+            <input id="po-vendor" type="text" required maxlength="160" autocomplete="off">
+          </label>
+          <label class="field">Description / items
+            <textarea id="po-description" rows="3" maxlength="2000"></textarea>
+          </label>
+          <label class="field">Quantity
+            <input id="po-quantity" type="number" min="0" step="any" inputmode="decimal">
+          </label>
+          <label class="field">Amount (USD)
+            <input id="po-amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Leave blank if unknown">
+          </label>
+          <label class="field">Status
+            <select id="po-status" required></select>
+          </label>
+          <label class="field">Notes
+            <textarea id="po-notes" rows="3" maxlength="4000"></textarea>
+          </label>
+        </div>
+        <p id="form-error" class="form-error" role="alert"></p>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" class="btn primary">Save PO</button>
+        <button type="button" id="cancel-po" class="btn">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <noscript>
+    <p class="wrap">PO Tracker needs JavaScript. Data stays in this browser.</p>
+  </noscript>
+  <script src="app.js"></script>
+</body>
+</html>
