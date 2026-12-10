@@ -1,9 +1,12 @@
 /* PO Tracker. Records stay in localStorage under po-tracker.v1.
-   Numbers like 023-0001 are sequenced per plant. Any other format is ignored by the counter. */
+   Numbers like 023-0001 are sequenced per plant. Any other format is ignored by the counter.
+   Each PO may keep one invoice: a PDF/image up to 1.5 MB, or an http(s) link. */
 (function () {
   var STORAGE_KEY = 'po-tracker.v1';
   var PLANTS = ['023', '291', '070'];
   var STATUSES = ['Open', 'Ordered', 'Shipped', 'Received', 'Paid', 'Closed'];
+  var MAX_INVOICE_BYTES = 1572864;
+  var MAX_DATA_URL_CHARS = 2200000;
 
   var SEED = [
     {
@@ -42,6 +45,8 @@
   var query = '';
   var editingId = null;
   var poNumberAuto = true;
+  var draftInvoice = null;
+  var invoiceBusy = false;
 
   var searchInput = document.getElementById('search');
   var statusFilterSelect = document.getElementById('status-filter');
@@ -65,6 +70,11 @@
   var notesInput = document.getElementById('po-notes');
   var hint = document.getElementById('po-number-hint');
   var errorEl = document.getElementById('form-error');
+  var invoiceCurrent = document.getElementById('invoice-current');
+  var invoiceFileInput = document.getElementById('invoice-file');
+  var invoiceUrlInput = document.getElementById('invoice-url');
+  var invoiceError = document.getElementById('invoice-error');
+  var invoiceRemoveButton = document.getElementById('invoice-remove');
   var moneyFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
   function uid() {
@@ -98,8 +108,224 @@
       amount: asText(src.amount),
       status: status,
       notes: src.notes == null ? '' : String(src.notes).trim(),
+      invoice: normalizeInvoice(src.invoice),
       createdAt: Number.isFinite(Number(src.createdAt)) ? Number(src.createdAt) : Date.now()
     };
+  }
+
+  function normalizeInvoice(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    var kind = raw.kind || raw.type;
+    if (kind === 'url') {
+      var parsed = parseInvoiceUrl(raw.url);
+      return parsed.invoice || null;
+    }
+    if (kind !== 'file') return null;
+    var dataUrl = typeof raw.dataUrl === 'string' ? raw.dataUrl : '';
+    if (!dataUrl || dataUrl.length > MAX_DATA_URL_CHARS) return null;
+    var mimeMatch = /^data:(application\/pdf|image\/png|image\/jpeg|image\/gif|image\/webp)(;|,)/i.exec(dataUrl);
+    if (!mimeMatch) return null;
+    var name = asText(raw.name).slice(0, 180) || 'invoice';
+    return {
+      kind: 'file',
+      name: name,
+      mime: mimeMatch[1].toLowerCase(),
+      dataUrl: dataUrl
+    };
+  }
+
+  function parseInvoiceUrl(raw) {
+    var text = String(raw || '').trim();
+    if (!text) return { invoice: null };
+    if (text.length > 2000) return { error: 'That link is too long.' };
+    var url;
+    try {
+      url = new URL(text);
+    } catch (err) {
+      return { error: 'Enter a full link, starting with https://.' };
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return { error: 'Use an http or https link.' };
+    }
+    return { invoice: { kind: 'url', url: url.href, name: url.href } };
+  }
+
+  function mimeFromName(name) {
+    var ext = String(name || '').split('.').pop().toLowerCase();
+    if (ext === 'pdf') return 'application/pdf';
+    if (ext === 'png') return 'image/png';
+    if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+    if (ext === 'gif') return 'image/gif';
+    if (ext === 'webp') return 'image/webp';
+    return '';
+  }
+
+  function readAsDataUrl(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('Could not read that file.')); };
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function fileToInvoice(file) {
+    var mime = file.type || mimeFromName(file.name);
+    var isPdf = mime === 'application/pdf';
+    var isImage = /^image\/(png|jpeg|gif|webp)$/.test(mime);
+    if (!isPdf && !isImage) {
+      return Promise.reject(new Error('Use a PDF or an image (PNG, JPG, GIF, or WEBP).'));
+    }
+    if (isPdf || file.size <= MAX_INVOICE_BYTES) {
+      if (file.size > MAX_INVOICE_BYTES) {
+        return Promise.reject(new Error('That PDF is over 1.5 MB. Use a smaller file or paste a link.'));
+      }
+      return readAsDataUrl(file).then(function (dataUrl) {
+        var comma = dataUrl.indexOf(',');
+        var payload = comma === -1 ? '' : dataUrl.slice(comma + 1);
+        var normalized = 'data:' + mime + ';base64,' + payload;
+        if (normalized.length > MAX_DATA_URL_CHARS) {
+          throw new Error('That file is over 1.5 MB. Use a smaller file or paste a link.');
+        }
+        return {
+          kind: 'file',
+          name: file.name || (isPdf ? 'invoice.pdf' : 'invoice'),
+          mime: mime,
+          dataUrl: normalized
+        };
+      });
+    }
+    return compressImage(file);
+  }
+
+  function compressImage(file) {
+    return new Promise(function (resolve, reject) {
+      var objectUrl = URL.createObjectURL(file);
+      var image = new Image();
+      image.onload = function () {
+        URL.revokeObjectURL(objectUrl);
+        var steps = [
+          { edge: 1600, quality: 0.82 },
+          { edge: 1280, quality: 0.72 },
+          { edge: 1024, quality: 0.6 },
+          { edge: 800, quality: 0.5 }
+        ];
+        var attempt = 0;
+        function tryNext() {
+          if (attempt >= steps.length) {
+            reject(new Error('That image is still over 1.5 MB after reducing it. Use a smaller file or paste a link.'));
+            return;
+          }
+          var step = steps[attempt];
+          attempt += 1;
+          var longest = Math.max(image.width, image.height) || 1;
+          var scale = Math.min(1, step.edge / longest);
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          var context = canvas.getContext('2d');
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          canvas.toBlob(function (blob) {
+            if (!blob) {
+              reject(new Error('Could not read that image.'));
+              return;
+            }
+            if (blob.size > MAX_INVOICE_BYTES) {
+              tryNext();
+              return;
+            }
+            readAsDataUrl(blob).then(function (dataUrl) {
+              var baseName = String(file.name || 'invoice').replace(/\.[^.]+$/, '') || 'invoice';
+              resolve({
+                kind: 'file',
+                name: baseName + '.jpg',
+                mime: 'image/jpeg',
+                dataUrl: dataUrl
+              });
+            }, reject);
+          }, 'image/jpeg', step.quality);
+        }
+        tryNext();
+      };
+      image.onerror = function () {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Could not read that image. Use PNG, JPG, GIF, or WEBP.'));
+      };
+      image.src = objectUrl;
+    });
+  }
+
+  function invoiceShort(invoice) {
+    if (!invoice) return '';
+    if (invoice.kind === 'url') {
+      try { return new URL(invoice.url).host; } catch (err) { return 'Link'; }
+    }
+    return invoice.name || 'Invoice file';
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    var parts = String(dataUrl).split(',');
+    var mime = ((parts[0].match(/data:([^;,]+)/) || [])[1]) || 'application/octet-stream';
+    var binary = atob(parts[1] || '');
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
+  function viewInvoice(invoice) {
+    if (!invoice) return;
+    if (invoice.kind === 'url') {
+      window.open(invoice.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    var blob = dataUrlToBlob(invoice.dataUrl);
+    var objectUrl = URL.createObjectURL(blob);
+    window.open(objectUrl, '_blank', 'noopener');
+    setTimeout(function () { URL.revokeObjectURL(objectUrl); }, 60000);
+  }
+
+  function renderInvoicePreview() {
+    invoiceCurrent.replaceChildren();
+    if (!draftInvoice) {
+      var none = document.createElement('p');
+      none.className = 'invoice-none';
+      none.textContent = 'No invoice attached.';
+      invoiceCurrent.appendChild(none);
+      invoiceRemoveButton.hidden = true;
+      return;
+    }
+    invoiceRemoveButton.hidden = false;
+    var name = document.createElement('p');
+    name.className = 'invoice-name';
+    name.textContent = draftInvoice.kind === 'url' ? draftInvoice.url : (draftInvoice.name || 'Invoice file');
+    invoiceCurrent.appendChild(name);
+    if (draftInvoice.kind === 'file' && /^image\//.test(draftInvoice.mime)) {
+      var img = document.createElement('img');
+      img.className = 'invoice-thumb';
+      img.alt = 'Invoice preview';
+      img.src = draftInvoice.dataUrl;
+      invoiceCurrent.appendChild(img);
+    } else if (draftInvoice.kind === 'file') {
+      var kind = document.createElement('p');
+      kind.className = 'hint';
+      kind.textContent = 'PDF attached.';
+      invoiceCurrent.appendChild(kind);
+    }
+    var view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'btn';
+    view.textContent = draftInvoice.kind === 'url' ? 'Open link' : 'Open invoice';
+    view.addEventListener('click', function () { viewInvoice(draftInvoice); });
+    invoiceCurrent.appendChild(view);
+  }
+
+  function resetInvoiceForm(invoice) {
+    draftInvoice = invoice ? normalizeInvoice(invoice) : null;
+    invoiceBusy = false;
+    invoiceFileInput.value = '';
+    invoiceUrlInput.value = '';
+    invoiceError.textContent = '';
+    renderInvoicePreview();
   }
 
   function cleanQty(raw) {
@@ -155,7 +381,7 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(pos));
       return true;
     } catch (err) {
-      window.alert('Could not save in this browser. Export a JSON backup before leaving this page.');
+      window.alert('Could not save in this browser. An invoice may be too large for local storage, or the browser is out of space. Remove an invoice or use a link, and export a JSON backup before leaving.');
       return false;
     }
   }
@@ -168,7 +394,7 @@
       raw = null;
     }
     if (raw === null) {
-      pos = SEED.map(function (record) { return Object.assign({}, record); });
+      pos = SEED.map(normalizeRecord);
       persist();
       return;
     }
@@ -233,7 +459,10 @@
       po.notes,
       po.description,
       po.quantity,
-      po.plant
+      po.plant,
+      invoiceShort(po.invoice),
+      po.invoice && po.invoice.url ? po.invoice.url : '',
+      po.invoice && po.invoice.name ? po.invoice.name : ''
     ].join(' ').toLowerCase();
     return haystack.indexOf(needle) !== -1;
   }
@@ -247,6 +476,14 @@
       if (aBlank) return 1;
       if (bBlank) return -1;
       return (Number(a.amount) - Number(b.amount)) * sign;
+    }
+    if (key === 'invoice') {
+      var aMissing = !a.invoice;
+      var bMissing = !b.invoice;
+      if (aMissing && bMissing) return 0;
+      if (aMissing) return 1;
+      if (bMissing) return -1;
+      return invoiceShort(a.invoice).localeCompare(invoiceShort(b.invoice), undefined, { sensitivity: 'base' }) * sign;
     }
     return String(a[key] == null ? '' : a[key]).localeCompare(String(b[key] == null ? '' : b[key]), undefined, {
       numeric: true,
@@ -367,6 +604,38 @@
     notesTd.classList.add('notes');
     notesTd.textContent = po.notes;
 
+    var invoiceTd = cell('Invoice');
+    invoiceTd.classList.add('invoice');
+    var invoiceCell = document.createElement('div');
+    invoiceCell.className = 'invoice-cell';
+    var invoiceName = document.createElement('div');
+    invoiceName.className = po.invoice ? 'invoice-name' : 'invoice-none';
+    invoiceName.textContent = po.invoice ? invoiceShort(po.invoice) : 'None';
+    if (po.invoice && po.invoice.kind === 'url') invoiceName.title = po.invoice.url;
+    if (po.invoice && po.invoice.kind === 'file') invoiceName.title = po.invoice.name || '';
+    invoiceCell.appendChild(invoiceName);
+    var invoiceActions = document.createElement('div');
+    invoiceActions.className = 'row-actions';
+    if (po.invoice && po.invoice.kind === 'url') {
+      var link = document.createElement('a');
+      link.className = 'btn';
+      link.href = po.invoice.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Open';
+      link.setAttribute('aria-label', 'Open invoice link for ' + po.poNumber);
+      invoiceActions.appendChild(link);
+    } else if (po.invoice) {
+      var openBtn = actionButton('view-invoice', 'Open', po.poNumber);
+      openBtn.setAttribute('aria-label', 'Open invoice for ' + po.poNumber);
+      invoiceActions.appendChild(openBtn);
+    }
+    var changeBtn = actionButton('invoice', po.invoice ? 'Change' : 'Add', po.poNumber);
+    changeBtn.setAttribute('aria-label', (po.invoice ? 'Change invoice for ' : 'Add invoice for ') + po.poNumber);
+    invoiceActions.appendChild(changeBtn);
+    invoiceCell.appendChild(invoiceActions);
+    invoiceTd.appendChild(invoiceCell);
+
     var actionsTd = cell('Actions');
     actionsTd.classList.add('actions');
     var wrap = document.createElement('div');
@@ -375,7 +644,7 @@
     wrap.appendChild(actionButton('delete', 'Delete', po.poNumber));
     actionsTd.appendChild(wrap);
 
-    tr.append(poTd, vendorTd, dateTd, amountTd, statusTd, notesTd, actionsTd);
+    tr.append(poTd, vendorTd, dateTd, amountTd, statusTd, notesTd, invoiceTd, actionsTd);
     return tr;
   }
 
@@ -407,6 +676,7 @@
     quantityInput.value = '';
     amountInput.value = '';
     notesInput.value = '';
+    resetInvoiceForm(null);
     poNumberInput.value = nextPoNumber('023', pos);
     poNumberAuto = true;
     hint.textContent = 'Generated from the plant code. You can type over it.';
@@ -416,7 +686,7 @@
     poNumberInput.focus();
   }
 
-  function openEdit(id) {
+  function openEdit(id, focusInvoice) {
     var po = pos.find(function (item) { return item.id === id; });
     if (!po) return;
     editingId = id;
@@ -431,16 +701,37 @@
     amountInput.value = po.amount;
     statusInput.value = STATUSES.indexOf(po.status) !== -1 ? po.status : 'Open';
     notesInput.value = po.notes;
+    resetInvoiceForm(po.invoice);
     hint.textContent = 'Any format is fine, including older PO numbers.';
     errorEl.textContent = '';
     dialogTitle.textContent = 'Edit purchase order';
     if (!dialog.open) dialog.showModal();
-    vendorInput.focus();
+    if (focusInvoice) {
+      var scroller = document.querySelector('#po-dialog .dialog-body');
+      var box = document.getElementById('invoice-box');
+      scroller.scrollTop = box.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    } else {
+      vendorInput.focus();
+    }
   }
 
   function saveForm(event) {
     event.preventDefault();
     errorEl.textContent = '';
+    if (invoiceBusy) {
+      showError('Still reading the invoice file.');
+      return;
+    }
+    if (invoiceUrlInput.value.trim()) {
+      var parsedUrl = parseInvoiceUrl(invoiceUrlInput.value);
+      if (parsedUrl.error) {
+        invoiceError.textContent = parsedUrl.error;
+        showError(parsedUrl.error);
+        invoiceUrlInput.focus();
+        return;
+      }
+      if (parsedUrl.invoice) draftInvoice = parsedUrl.invoice;
+    }
     var poNumber = poNumberInput.value.trim();
     var plant = plantSelect.value;
     var date = dateInput.value;
@@ -502,6 +793,7 @@
       amount: amount,
       status: status,
       notes: notes,
+      invoice: draftInvoice,
       createdAt: existing ? existing.createdAt : Date.now()
     });
 
@@ -562,7 +854,7 @@
   }
 
   function toCSV(records) {
-    var headers = ['PO number', 'Plant', 'Date', 'Vendor', 'Description', 'Quantity', 'Amount', 'Status', 'Notes'];
+    var headers = ['PO number', 'Plant', 'Date', 'Vendor', 'Description', 'Quantity', 'Amount', 'Status', 'Notes', 'Invoice'];
     var lines = [headers.map(csvEscape).join(',')];
     records.forEach(function (po) {
       lines.push([
@@ -574,7 +866,8 @@
         po.quantity,
         po.amount,
         po.status,
-        po.notes
+        po.notes,
+        po.invoice && po.invoice.kind === 'url' ? po.invoice.url : (po.invoice && po.invoice.name ? po.invoice.name : '')
       ].map(csvEscape).join(','));
     });
     return '\uFEFF' + lines.join('\r\n') + '\r\n';
@@ -696,6 +989,11 @@
     var row = button.closest('tr');
     if (!row) return;
     if (button.dataset.action === 'edit') openEdit(row.dataset.id);
+    if (button.dataset.action === 'invoice') openEdit(row.dataset.id, true);
+    if (button.dataset.action === 'view-invoice') {
+      var record = pos.find(function (item) { return item.id === row.dataset.id; });
+      if (record && record.invoice) viewInvoice(record.invoice);
+    }
     if (button.dataset.action === 'delete') removePo(row.dataset.id);
   });
 
@@ -726,6 +1024,46 @@
 
   document.getElementById('export-json').addEventListener('click', function () {
     download('po-tracker-' + todayISO() + '.json', JSON.stringify(pos, null, 2), 'application/json');
+  });
+
+  invoiceFileInput.addEventListener('change', function () {
+    var file = invoiceFileInput.files && invoiceFileInput.files[0];
+    invoiceFileInput.value = '';
+    if (!file) return;
+    invoiceBusy = true;
+    invoiceError.textContent = 'Reading invoice…';
+    fileToInvoice(file).then(function (invoice) {
+      draftInvoice = invoice;
+      invoiceUrlInput.value = '';
+      invoiceError.textContent = '';
+      renderInvoicePreview();
+    }).catch(function (err) {
+      invoiceError.textContent = err && err.message ? err.message : 'Could not attach that file.';
+    }).then(function () {
+      invoiceBusy = false;
+    });
+  });
+
+  document.getElementById('invoice-use-url').addEventListener('click', function () {
+    var parsed = parseInvoiceUrl(invoiceUrlInput.value);
+    if (parsed.error) {
+      invoiceError.textContent = parsed.error;
+      return;
+    }
+    if (!parsed.invoice) {
+      invoiceError.textContent = 'Enter an invoice link.';
+      return;
+    }
+    draftInvoice = parsed.invoice;
+    invoiceError.textContent = '';
+    renderInvoicePreview();
+  });
+
+  invoiceRemoveButton.addEventListener('click', function () {
+    draftInvoice = null;
+    invoiceUrlInput.value = '';
+    invoiceError.textContent = '';
+    renderInvoicePreview();
   });
 
   document.getElementById('import-file').addEventListener('change', function (event) {
