@@ -20,7 +20,7 @@
   <main class="wrap">
     <div class="toolbar">
       <label class="field search">Search
-        <input id="search" type="search" placeholder="PO number, vendor, notes" autocomplete="off">
+        <input id="search" type="search" placeholder="PO number, vendor, notes, invoice" autocomplete="off">
       </label>
       <label class="field">Status
         <select id="status-filter"></select>
@@ -37,7 +37,7 @@
         <button type="button" id="export-csv" class="btn">Export CSV</button>
         <button type="button" id="export-json" class="btn">Export JSON</button>
         <label class="btn" for="import-file">Import JSON</label>
-        <input id="import-file" type="file" accept="application/json,.json">
+        <input id="import-file" class="clip-input" type="file" accept="application/json,.json">
       </div>
     </div>
     <p id="message" role="status"></p>
@@ -54,6 +54,7 @@
             <th scope="col" aria-sort="none"><button type="button" data-sort="amount" data-label="Amount (USD)">Amount (USD)</button></th>
             <th scope="col" aria-sort="none"><button type="button" data-sort="status" data-label="Status">Status</button></th>
             <th scope="col" aria-sort="none"><button type="button" data-sort="notes" data-label="Notes">Notes</button></th>
+            <th scope="col" aria-sort="none"><button type="button" data-sort="invoice" data-label="Invoice">Invoice</button></th>
             <th scope="col">Actions</th>
           </tr>
         </thead>
@@ -61,7 +62,7 @@
       </table>
       <p id="empty" class="empty" hidden></p>
     </div>
-    <p class="footnote">Nothing is uploaded. Export JSON to move these POs to another device.</p>
+    <p class="footnote">Nothing is uploaded. Invoices stay in this browser with each PO. Export JSON to move them to another device.</p>
   </main>
 
   <dialog id="po-dialog" aria-labelledby="dialog-title">
@@ -99,6 +100,21 @@
           <label class="field">Notes
             <textarea id="po-notes" rows="3" maxlength="4000"></textarea>
           </label>
+          <fieldset class="invoice-box" id="invoice-box">
+            <legend>Invoice</legend>
+            <div id="invoice-current"></div>
+            <div class="row-actions invoice-actions">
+              <label class="btn" for="invoice-file">Choose PDF or image</label>
+              <input id="invoice-file" class="clip-input" type="file" accept="application/pdf,image/png,image/jpeg,image/gif,image/webp,.pdf,.png,.jpg,.jpeg,.gif,.webp">
+              <button type="button" id="invoice-remove" class="btn danger" hidden>Remove invoice</button>
+            </div>
+            <label class="field">Or paste an invoice URL
+              <input id="invoice-url" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocomplete="off">
+            </label>
+            <button type="button" id="invoice-use-url" class="btn">Use URL</button>
+            <p class="hint">One invoice per PO: a PDF or image up to 1.5 MB, or a link. A larger photo is reduced to fit. It is saved with this PO in this browser and included in the JSON backup.</p>
+            <p id="invoice-error" class="form-error" role="alert"></p>
+          </fieldset>
         </div>
         <p id="form-error" class="form-error" role="alert"></p>
       </div>
