@@ -121,16 +121,27 @@
       return parsed.invoice || null;
     }
     if (kind !== 'file') return null;
-    var dataUrl = typeof raw.dataUrl === 'string' ? raw.dataUrl : '';
-    if (!dataUrl || dataUrl.length > MAX_DATA_URL_CHARS) return null;
-    var mimeMatch = /^data:(application\/pdf|image\/png|image\/jpeg|image\/gif|image\/webp)(;|,)/i.exec(dataUrl);
-    if (!mimeMatch) return null;
     var name = asText(raw.name).slice(0, 180) || 'invoice';
+    var driveFileId = asText(raw.driveFileId);
+    var dataUrl = typeof raw.dataUrl === 'string' ? raw.dataUrl : '';
+    if (dataUrl) {
+      if (dataUrl.length > MAX_DATA_URL_CHARS) return null;
+      var mimeMatch = /^data:(application\/pdf|image\/png|image\/jpeg|image\/gif|image\/webp)(;|,)/i.exec(dataUrl);
+      if (!mimeMatch) return null;
+      return {
+        kind: 'file',
+        name: name,
+        mime: mimeMatch[1].toLowerCase(),
+        dataUrl: dataUrl,
+        driveFileId: driveFileId
+      };
+    }
+    if (!driveFileId) return null;
     return {
       kind: 'file',
       name: name,
-      mime: mimeMatch[1].toLowerCase(),
-      dataUrl: dataUrl
+      mime: asText(raw.mime),
+      driveFileId: driveFileId
     };
   }
 
@@ -278,6 +289,22 @@
       window.open(invoice.url, '_blank', 'noopener,noreferrer');
       return;
     }
+    if (!invoice.dataUrl && invoice.driveFileId) {
+      fetchInvoiceFile(invoice.driveFileId).then(function (loaded) {
+        if (!loaded) {
+          window.alert('Could not open that invoice from Drive.');
+          return;
+        }
+        invoice.dataUrl = loaded.dataUrl;
+        invoice.mime = loaded.mime || invoice.mime;
+        viewInvoice(invoice);
+      });
+      return;
+    }
+    if (!invoice.dataUrl) {
+      window.alert('That invoice file is not available.');
+      return;
+    }
     var blob = dataUrlToBlob(invoice.dataUrl);
     var objectUrl = URL.createObjectURL(blob);
     window.open(objectUrl, '_blank', 'noopener');
@@ -299,7 +326,7 @@
     name.className = 'invoice-name';
     name.textContent = draftInvoice.kind === 'url' ? draftInvoice.url : (draftInvoice.name || 'Invoice file');
     invoiceCurrent.appendChild(name);
-    if (draftInvoice.kind === 'file' && /^image\//.test(draftInvoice.mime)) {
+    if (draftInvoice.kind === 'file' && draftInvoice.dataUrl && /^image\//.test(draftInvoice.mime)) {
       var img = document.createElement('img');
       img.className = 'invoice-thumb';
       img.alt = 'Invoice preview';
@@ -376,36 +403,188 @@
     return moneyFormat.format(value);
   }
 
-  function persist() {
+  var URL_KEY = 'po-tracker.script-url';
+  var CODE_KEY = 'po-tracker.code';
+  var CACHE_KEY = 'po-tracker.sheet-cache';
+  var IMPORT_KEY = 'po-tracker.sheet-import';
+  var sheetReady = false;
+
+  function savedUrl() {
+    try { return String(localStorage.getItem(URL_KEY) || '').trim(); } catch (err) { return ''; }
+  }
+
+  function savedCode() {
+    try { return String(localStorage.getItem(CODE_KEY) || ''); } catch (err) { return ''; }
+  }
+
+  function sheetConfigured() {
+    var url = savedUrl();
+    return !!(url && savedCode() && /^https:\/\/script\.google\.com\//.test(url));
+  }
+
+  function setBanner(text) {
+    var banner = document.getElementById('connection-banner');
+    banner.textContent = text || '';
+    banner.hidden = !text;
+  }
+
+  function readLocalRecords() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map(normalizeRecord).filter(function (record) { return record.poNumber; });
+    } catch (err) {
+      return [];
+    }
+  }
+
+  function persistLocal() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(pos));
       return true;
     } catch (err) {
-      window.alert('Could not save in this browser. An invoice may be too large for local storage, or the browser is out of space. Remove an invoice or use a link, and export a JSON backup before leaving.');
+      window.alert('Could not save in this browser. Export a JSON backup before leaving.');
       return false;
     }
   }
 
-  function load() {
-    var raw = null;
+  function rememberCache() {
+    if (!sheetConfigured()) return;
     try {
-      raw = localStorage.getItem(STORAGE_KEY);
-    } catch (err) {
-      raw = null;
+      localStorage.setItem(CACHE_KEY, JSON.stringify(pos));
+    } catch (err) {}
+  }
+
+  function callSheet(action, payload) {
+    var url = savedUrl();
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ action: action, code: savedCode() }, payload || {}))
+    }).then(function (res) {
+      return res.json();
+    }).then(function (json) {
+      if (!json || json.ok === false) {
+        var err = new Error((json && json.error) || 'The sheet rejected that save.');
+        err.code = json && json.error === 'unauthorized' ? 'unauthorized' : 'server';
+        throw err;
+      }
+      return json;
+    });
+  }
+
+  function fetchInvoiceFile(driveFileId) {
+    if (!sheetConfigured()) return Promise.resolve(null);
+    return callSheet('invoiceGet', { driveFileId: driveFileId }).then(function (json) {
+      return { dataUrl: json.dataUrl, mime: json.mime, name: json.name };
+    }).catch(function () { return null; });
+  }
+
+  function persist() {
+    if (!sheetConfigured()) return Promise.resolve(persistLocal());
+    rememberCache();
+    return Promise.resolve(true);
+  }
+
+  function saveRemote(record) {
+    if (!sheetConfigured()) {
+      return Promise.resolve(persistLocal());
     }
+    return callSheet('save', { record: record }).then(function (json) {
+      if (json.record) {
+        pos = pos.map(function (po) { return po.id === record.id ? normalizeRecord(json.record) : po; });
+      }
+      rememberCache();
+      sheetReady = true;
+      setBanner('');
+      return true;
+    }).catch(function (err) {
+      window.alert(sheetError(err));
+      return false;
+    });
+  }
+
+  function deleteRemote(id) {
+    if (!sheetConfigured()) return Promise.resolve(persistLocal());
+    return callSheet('delete', { id: id }).then(function () {
+      rememberCache();
+      return true;
+    }).catch(function (err) {
+      window.alert(sheetError(err));
+      return false;
+    });
+  }
+
+  function sheetError(err) {
+    if (err && err.code === 'unauthorized') return 'That access code was not accepted. Open Connection and enter the code from Code.gs.';
+    if (err && err.message === 'duplicate po') return 'That PO number is already on the sheet.';
+    if (err && err.message) return 'The sheet did not save that change (' + err.message + ').';
+    return 'The Google Sheet did not answer. This change was not saved.';
+  }
+
+  function loadLocal() {
+    var raw = null;
+    try { raw = localStorage.getItem(STORAGE_KEY); } catch (err) { raw = null; }
     if (raw === null) {
       pos = SEED.map(normalizeRecord);
-      persist();
+      persistLocal();
       return;
     }
+    pos = readLocalRecords();
+  }
+
+  function loadCacheOrLocal() {
     try {
-      var parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) throw new Error('PO list is not an array');
-      pos = parsed.map(normalizeRecord).filter(function (record) { return record.poNumber; });
-    } catch (err) {
-      pos = [];
-      setMessage('Saved data could not be read. Import a JSON backup if you have one.');
+      var cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      if (Array.isArray(cached)) {
+        pos = cached.map(normalizeRecord).filter(function (record) { return record.poNumber; });
+        return;
+      }
+    } catch (err) {}
+    loadLocal();
+  }
+
+  function maybeOfferImport() {
+    var offer = document.getElementById('import-offer');
+    var flag = '';
+    try { flag = localStorage.getItem(IMPORT_KEY) || ''; } catch (err) { flag = ''; }
+    var local = readLocalRecords();
+    if (!sheetReady || flag === 'done' || flag === 'dismissed' || !local.length) {
+      offer.hidden = true;
+      return;
     }
+    document.getElementById('import-offer-text').textContent =
+      'This browser has ' + local.length + ' purchase order' + (local.length === 1 ? '' : 's') +
+      ' saved locally. Upload any that are not already on the sheet? Existing sheet rows will not be replaced.';
+    offer.hidden = false;
+  }
+
+  function loadFromSheet() {
+    if (!savedUrl() || !savedCode()) {
+      sheetReady = false;
+      loadLocal();
+      setBanner('The Google Sheet is not connected. Open Connection, paste the web app URL, and enter the access code. Until then, this page uses the purchase orders saved in this browser.');
+      document.getElementById('import-offer').hidden = true;
+      return Promise.resolve();
+    }
+    setBanner('Loading purchase orders from the Google Sheet…');
+    return callSheet('list').then(function (json) {
+      pos = (json.records || []).map(normalizeRecord).filter(function (record) { return record.poNumber; });
+      sheetReady = true;
+      rememberCache();
+      setBanner('');
+      maybeOfferImport();
+    }).catch(function (err) {
+      sheetReady = false;
+      loadCacheOrLocal();
+      if (err && err.code === 'unauthorized') {
+        setBanner('That access code was not accepted. Open Connection and enter the code from Code.gs.');
+      } else {
+        setBanner('The Google Sheet could not be reached. The page is showing the last copy saved on this phone, if there is one. Changes will not be saved to the sheet until it answers.');
+      }
+    });
   }
 
   function setMessage(text) {
@@ -715,7 +894,7 @@
     }
   }
 
-  function saveForm(event) {
+  async function saveForm(event) {
     event.preventDefault();
     errorEl.textContent = '';
     if (invoiceBusy) {
@@ -803,7 +982,8 @@
     } else {
       pos = pos.concat([record]);
     }
-    if (!persist()) {
+    var saved = sheetConfigured() ? await saveRemote(record) : persistLocal();
+    if (!saved) {
       pos = previous;
       return;
     }
@@ -815,13 +995,14 @@
       : verb + ' ' + record.poNumber + '. It is hidden by the current search or filters.');
   }
 
-  function setStatus(id, status) {
+  async function setStatus(id, status) {
     if (STATUSES.indexOf(status) === -1) return;
     var po = pos.find(function (item) { return item.id === id; });
     if (!po || po.status === status) return;
     var previous = po.status;
     po.status = status;
-    if (!persist()) {
+    var saved = sheetConfigured() ? await saveRemote(po) : persistLocal();
+    if (!saved) {
       po.status = previous;
       render();
       return;
@@ -830,14 +1011,16 @@
     setMessage('Updated ' + po.poNumber + ' to ' + status + '.');
   }
 
-  function removePo(id) {
+  async function removePo(id) {
     var po = pos.find(function (item) { return item.id === id; });
     if (!po) return;
     if (!window.confirm('Delete PO ' + po.poNumber + '? This cannot be undone.')) return;
     var previous = pos.slice();
     pos = pos.filter(function (item) { return item.id !== id; });
-    if (!persist()) {
+    var saved = sheetConfigured() ? await deleteRemote(id) : persistLocal();
+    if (!saved) {
       pos = previous;
+      render();
       return;
     }
     if (vendorFilter && !pos.some(function (item) { return item.vendor === vendorFilter; })) {
@@ -923,11 +1106,29 @@
         return;
       }
       var noun = records.length === 1 ? 'purchase order' : 'purchase orders';
-      var ok = window.confirm('Replace the purchase orders in this browser with ' + records.length + ' ' + noun + ' from this file?');
+      var ok = window.confirm(sheetConfigured()
+        ? 'Add purchase orders from this file that are not already on the sheet? Existing sheet rows will not be replaced or removed.'
+        : 'Replace the purchase orders in this browser with ' + records.length + ' ' + noun + ' from this file?');
       if (!ok) return;
       var previous = pos.slice();
+      if (sheetConfigured()) {
+        callSheet('merge', { records: records }).then(function (json) {
+          pos = (json.records || []).map(normalizeRecord).filter(function (record) { return record.poNumber; });
+          rememberCache();
+          statusFilter = '';
+          vendorFilter = '';
+          statusFilterSelect.value = '';
+          query = '';
+          searchInput.value = '';
+          render();
+          setMessage('Added ' + json.added + ' purchase orders. ' + json.skipped + ' were already on the sheet or could not be added.');
+        }).catch(function (err) {
+          window.alert(sheetError(err));
+        });
+        return;
+      }
       pos = records;
-      if (!persist()) {
+      if (!persistLocal()) {
         pos = previous;
         return;
       }
@@ -1079,6 +1280,62 @@
     errorEl.textContent = '';
   });
 
-  load();
+  document.getElementById('open-connection').addEventListener('click', function () {
+    document.getElementById('script-url').value = savedUrl();
+    document.getElementById('access-code').value = savedCode();
+    document.getElementById('connect-error').textContent = '';
+    document.getElementById('connect-dialog').showModal();
+  });
+
+  document.getElementById('cancel-connect').addEventListener('click', function () {
+    document.getElementById('connect-dialog').close();
+  });
+
+  document.getElementById('connect-form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var url = document.getElementById('script-url').value.trim();
+    var code = document.getElementById('access-code').value;
+    var error = document.getElementById('connect-error');
+    if (!/^https:\/\/script\.google\.com\//.test(url)) {
+      error.textContent = 'Paste the web app URL. It starts with https://script.google.com/.';
+      return;
+    }
+    if (!code) {
+      error.textContent = 'Enter the access code from Code.gs.';
+      return;
+    }
+    try {
+      localStorage.setItem(URL_KEY, url);
+      localStorage.setItem(CODE_KEY, code);
+    } catch (err) {
+      error.textContent = 'Could not save the connection on this phone.';
+      return;
+    }
+    document.getElementById('connect-dialog').close();
+    loadFromSheet().then(render);
+  });
+
+  document.getElementById('import-local').addEventListener('click', function () {
+    var local = readLocalRecords();
+    if (!sheetReady || !local.length) return;
+    callSheet('merge', { records: local }).then(function (json) {
+      pos = (json.records || []).map(normalizeRecord).filter(function (record) { return record.poNumber; });
+      rememberCache();
+      try { localStorage.setItem(IMPORT_KEY, 'done'); } catch (err) {}
+      document.getElementById('import-offer').hidden = true;
+      render();
+      setMessage('Uploaded ' + json.added + ' purchase orders. ' + json.skipped + ' were already on the sheet.');
+    }).catch(function (err) {
+      window.alert(sheetError(err));
+    });
+  });
+
+  document.getElementById('dismiss-import').addEventListener('click', function () {
+    try { localStorage.setItem(IMPORT_KEY, 'dismissed'); } catch (err) {}
+    document.getElementById('import-offer').hidden = true;
+  });
+
+  loadLocal();
   render();
+  loadFromSheet().then(render);
 })();

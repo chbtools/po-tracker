@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#1b2838">
-  <meta name="description" content="Purchase order tracker. Data stays in this browser.">
+  <meta name="description" content="Purchase order tracker backed by a Google Sheet.">
   <title>PO Tracker</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231b2838'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -13,7 +13,7 @@
   <header class="site-header">
     <div class="wrap">
       <h1>PO Tracker</h1>
-      <p>Purchase orders saved in this browser</p>
+      <p id="header-note">Purchase orders</p>
     </div>
   </header>
 
@@ -34,10 +34,19 @@
       <p id="count" aria-live="polite"></p>
       <div class="buttons">
         <button type="button" id="new-po" class="btn primary">New PO</button>
+        <button type="button" id="open-connection" class="btn">Connection</button>
         <button type="button" id="export-csv" class="btn">Export CSV</button>
         <button type="button" id="export-json" class="btn">Export JSON</button>
         <label class="btn" for="import-file">Import JSON</label>
         <input id="import-file" class="clip-input" type="file" accept="application/json,.json">
+      </div>
+    </div>
+    <p id="connection-banner" class="banner" role="status"></p>
+    <div id="import-offer" class="banner" hidden>
+      <p id="import-offer-text"></p>
+      <div class="row-actions">
+        <button type="button" id="import-local" class="btn primary">Upload them to the sheet</button>
+        <button type="button" id="dismiss-import" class="btn">Not now</button>
       </div>
     </div>
     <p id="message" role="status"></p>
@@ -62,8 +71,32 @@
       </table>
       <p id="empty" class="empty" hidden></p>
     </div>
-    <p class="footnote">Nothing is uploaded. Invoices stay in this browser with each PO. Export JSON to move them to another device.</p>
+    <p class="footnote">When connected, purchase orders save to the PO Tracker Data sheet. Invoice files go to Drive. Export JSON to keep a backup.</p>
   </main>
+
+  <dialog id="connect-dialog" aria-labelledby="connect-title">
+    <form id="connect-form" autocomplete="off">
+      <div class="dialog-header">
+        <h2 id="connect-title">Sheet connection</h2>
+      </div>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label class="field">Web app URL
+            <input id="script-url" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+          </label>
+          <label class="field">Access code
+            <input id="access-code" type="password" autocomplete="off" autocapitalize="off">
+          </label>
+          <p class="hint">Paste the web app URL and the access code from Code.gs. Both stay on this phone. The code is not in the GitHub repo.</p>
+          <p id="connect-error" class="form-error" role="alert"></p>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button type="submit" class="btn primary">Save and load</button>
+        <button type="button" id="cancel-connect" class="btn">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="po-dialog" aria-labelledby="dialog-title">
     <form id="po-form" autocomplete="off">
@@ -112,7 +145,7 @@
               <input id="invoice-url" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocomplete="off">
             </label>
             <button type="button" id="invoice-use-url" class="btn">Use URL</button>
-            <p class="hint">One invoice per PO: a PDF or image up to 1.5 MB, or a link. A larger photo is reduced to fit. It is saved with this PO in this browser and included in the JSON backup.</p>
+            <p class="hint">One invoice per PO: a PDF or image up to 1.5 MB, or a link. A larger photo is reduced to fit. When the sheet is connected, a file is stored in Drive and the link is saved on the PO.</p>
             <p id="invoice-error" class="form-error" role="alert"></p>
           </fieldset>
         </div>
