@@ -108,6 +108,20 @@ h2 {
   color: #145c3a;
 }
 
+.banner {
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid #efcf86;
+  border-radius: 8px;
+  background: #fff6e0;
+  color: #6d4500;
+  font-weight: 700;
+}
+
+.banner p { margin: 0 0 8px; }
+
+.banner[hidden] { display: none !important; }
+
 #message:empty { display: none; }
 
 .btn {
@@ -304,7 +318,7 @@ select.status option {
   font-size: 0.92rem;
 }
 
-#po-dialog {
+dialog {
   border: none;
   border-radius: 12px;
   padding: 0;
@@ -312,9 +326,9 @@ select.status option {
   box-shadow: 0 16px 40px rgba(16, 24, 34, 0.25);
 }
 
-#po-dialog::backdrop { background: rgba(16, 24, 34, 0.55); }
+dialog::backdrop { background: rgba(16, 24, 34, 0.55); }
 
-#po-form {
+dialog form {
   display: flex;
   flex-direction: column;
   max-height: min(90vh, 860px);
@@ -447,7 +461,7 @@ select.status option {
 
   .row-actions .btn { flex: 1; min-height: 48px; }
 
-  #po-dialog {
+  dialog {
     position: fixed;
     inset: 0;
     width: 100vw;
@@ -458,7 +472,7 @@ select.status option {
     border-radius: 0;
   }
 
-  #po-form { max-height: 100dvh; height: 100%; }
+  dialog form { max-height: 100dvh; height: 100%; }
 
   .dialog-footer .btn { flex: 1; min-height: 48px; }
 }
